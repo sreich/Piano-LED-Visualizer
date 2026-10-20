@@ -45,18 +45,18 @@ class VisualizerApp:
         self.args = ArgumentParser().args
         self.component_initializer = ComponentInitializer(self.args)
         self.ci = self.component_initializer
-        
+
         # Check and enable SPI if running on Raspberry Pi
         if hasattr(self.ci.platform, 'check_and_enable_spi'):
             self.ci.platform.check_and_enable_spi()
-        
+
         self.color_mode = ColorMode(self.ci.ledsettings.color_mode,
                                     self.ci.ledsettings)
         self.color_mode_name = self.ci.ledsettings.color_mode
-        
+
         # Initialize state manager first
         self.state_manager = StateManager(self.ci.usersettings)
-        
+
         self.gpio_handler = GPIOHandler(self.args, self.ci.midiports, self.ci.menu,
                                         self.ci.ledstrip, self.ci.ledsettings,
                                         self.ci.usersettings, self.state_manager)
@@ -103,7 +103,7 @@ class VisualizerApp:
         stop_animations(self.ci.menu)
         fastColorWipe(self.ci.ledstrip.strip, True, self.ci.ledsettings)
         sys.exit(0)
-    
+
     def ensure_singleton(self):
         self.fh = open(os.path.realpath(__file__), 'r')
         try:
@@ -135,7 +135,7 @@ class VisualizerApp:
 
             # Update system state (syncs with midiports and menu activity)
             self.state_manager.update_state(midiports, menu, now_wall)
-            
+
             # Get dynamic sleep interval based on current state
             sleep_interval = self.state_manager.get_loop_delay()
 
@@ -156,14 +156,18 @@ class VisualizerApp:
 
             # Only update LEDs if effects changed them or MIDI events occurred
             should_update = fade_processed or midi_processed
-            
+
             if should_update:
                 ledstrip.strip.show()
                 self.update_fps_stats()
             else:
                 # In IDLE with no activity, set FPS to reflect actual state
                 ledstrip.current_fps = 1.0 / max(sleep_interval, 0.001) if sleep_interval > 0 else 0
-            time.sleep(sleep_interval)  # Dynamic delay based on system state
+
+            # Wake immediately when piano MIDI arrives; otherwise idle for the
+            # state-dependent interval to save CPU.
+            midiports.midi_activity_event.wait(timeout=sleep_interval)
+            midiports.midi_activity_event.clear()
 
     def update_fps_stats(self):
         self.frame_count += 1
@@ -178,13 +182,13 @@ class VisualizerApp:
 
     def check_screensaver(self, midiports, menu, current_time=None):
         ci = self.ci
-        
+
         # Stop screensaver during active use
         if self.state_manager.is_active_use() and menu.screensaver_is_running:
             menu.screensaver_is_running = False
             menu.show()
             return
-        
+
         # Check if screensaver should start using state manager
         if self.state_manager.should_run_screensaver(menu):
             screensaver(menu, midiports, ci.saving, ci.ledstrip, ci.ledsettings, self.state_manager)
@@ -204,16 +208,15 @@ class VisualizerApp:
 
     def update_display(self, elapsed_time, menu):
         now = time.monotonic()
-        tick_interval = 0.2  # ~5 fps animation 
-        #(still really drop led fps but go back to normal 
+        tick_interval = 0.2  # ~5 fps animation
+        #(still really drop led fps but go back to normal
         # when selecting a non-animated line)
 
         # Cache getattr results to avoid repeated lookups
         scroll_needed = getattr(menu, "scroll_needed", False)
-        screen_on = getattr(menu, "screen_on", 1)
-        
+
         # Tick only if menu.scroll_needed is True
-        if scroll_needed and screen_on == 1:
+        if scroll_needed and getattr(menu, "screen_on", 1) == 1:
             if now - self._last_menu_tick >= tick_interval:
                 try:
                     menu.update()  # advance cut_count/scroll_hold

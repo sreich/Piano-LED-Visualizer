@@ -72,6 +72,7 @@ class MidiPorts:
         self.websocket_midi_queue = deque(maxlen=1000)
         self.drop_counter = 0
         self.last_activity = 0
+        self.midi_activity_event = threading.Event()
 
         self.piano_in = None
         self.piano_out = None
@@ -167,6 +168,8 @@ class MidiPorts:
         if portname is None:
             portname = self.usersettings.get_setting_value("piano_port")
 
+        self._log_configured_piano_port(portname)
+
         # silence notes on the current piano before we swap or drop the port
         self.release_forwarded_notes(self.piano_out)
         self._router.reset()
@@ -227,8 +230,16 @@ class MidiPorts:
                 logger.info("Can't load computer output '{}': {}".format(resolved_out, e))
                 self.computer_out = None
 
-    def _open_piano_input(self, portname):
-        resolved = self._resolve_port_name(portname, _get_cached_input_names())
+    def _open_piano_input(self, portname, sync_settings=True):
+        # Refresh the ALSA cache only when the configured name is missing.
+        # Normal opens stay cheap, while stale caches and rtpmidid port
+        # changes can still be recovered.
+        available = _get_cached_input_names()
+        resolved = self._resolve_port_name(portname, available)
+        if resolved is None:
+            _refresh_port_cache()
+            available = _get_cached_input_names()
+            resolved = self._resolve_port_name(portname, available)
         if not resolved:
             return False
         try:
@@ -240,7 +251,8 @@ class MidiPorts:
             self.inport = self.piano_in
             time.sleep(0.002)
             _close_port(old)
-            self._sync_legacy_port_settings(resolved)
+            if sync_settings:
+                self._sync_legacy_port_settings(resolved)
             logger.info("Piano input loaded: " + resolved)
             return True
         except Exception as e:
@@ -248,7 +260,12 @@ class MidiPorts:
             return False
 
     def _open_piano_output(self, portname):
-        resolved = self._resolve_port_name(portname, _get_cached_output_names())
+        available = _get_cached_output_names()
+        resolved = self._resolve_port_name(portname, available)
+        if resolved is None:
+            _refresh_port_cache()
+            available = _get_cached_output_names()
+            resolved = self._resolve_port_name(portname, available)
         if not resolved:
             return False
         try:
@@ -292,38 +309,87 @@ class MidiPorts:
         return self.piano_out is not None
 
     def find_and_set_piano(self):
-        """Pick an available piano port, preferring the configured device name."""
+        """Pick an available piano port.
+
+        Ports matching the configured endpoint are preferred and persisted,
+        including when rtpmidid has assigned a new client:port number.  If
+        that endpoint is temporarily unavailable, another port may be used for
+        this session without overwriting the saved setting, so the monitor can
+        switch back when the configured endpoint returns.
+        """
         try:
+            _refresh_port_cache()
             names = _get_cached_input_names()
             logger.info("Available inputs: {}".format(names))
 
             configured_port = self.usersettings.get_setting_value("piano_port")
+            preferred_descriptive = (
+                self._extract_descriptive_port_name(configured_port)
+                if configured_port and configured_port != "default"
+                else None
+            )
             preferred_device = (
                 self._extract_device_name(configured_port)
                 if configured_port and configured_port != "default"
                 else None
             )
 
+            # Prefer the configured endpoint, even if its client:port number
+            # changed after an rtpmidid restart.
             candidates = []
-            if preferred_device:
-                candidates.extend([n for n in names if preferred_device in n])
-            candidates.extend(
-                [
-                    n
-                    for n in names
-                    if n not in candidates
-                    and "Through" not in n
-                    and "RPi" not in n
-                    and "RtMidi" not in n
-                    and "USB-USB" not in n
-                ]
-            )
+            if preferred_descriptive:
+                candidates.extend(n for n in names if preferred_descriptive in n)
+            if not candidates and preferred_device:
+                candidates.extend(n for n in names if preferred_device in n)
 
-            for pname in candidates:
-                if self._open_piano_input(pname):
-                    self.usersettings.change_setting_value("piano_port", pname)
+            # An unconfigured/default setup discovers and persists a port.
+            # A configured but temporarily absent setup uses a fallback only
+            # for this session and leaves the saved setting untouched.
+            persist_fallback = not configured_port or configured_port == "default"
+
+            if candidates:
+                for pname in candidates:
+                    if self._open_piano_input(pname, sync_settings=True):
+                        self.usersettings.change_setting_value("piano_port", pname)
+                        if not self._open_piano_output(pname):
+                            descriptive = self._extract_descriptive_port_name(pname)
+                            device = self._extract_device_name(pname)
+                            for out_name in _get_cached_output_names():
+                                if out_name == pname:
+                                    continue
+                                if descriptive and (
+                                    descriptive in out_name
+                                    or self._extract_descriptive_port_name(out_name)
+                                    == descriptive
+                                ):
+                                    if self._open_piano_output(out_name):
+                                        break
+                                elif device and device in out_name:
+                                    if self._open_piano_output(out_name):
+                                        break
+                        self._sync_legacy_port_settings(pname)
+                        return
+
+            fallback_candidates = [
+                n
+                for n in names
+                if n not in candidates
+                and "Through" not in n
+                and "RPi" not in n
+                and "RtMidi" not in n
+                and "USB-USB" not in n
+            ]
+            for pname in fallback_candidates:
+                if self._open_piano_input(pname, sync_settings=persist_fallback):
+                    if persist_fallback:
+                        logger.info("Discovered piano port: " + pname)
+                    else:
+                        logger.warning(
+                            "Configured piano port {!r} is unavailable; "
+                            "using {!r} for this session without changing "
+                            "saved settings".format(configured_port, pname)
+                        )
                     if not self._open_piano_output(pname):
-                        # look for another output name on the same device
                         descriptive = self._extract_descriptive_port_name(pname)
                         device = self._extract_device_name(pname)
                         for out_name in _get_cached_output_names():
@@ -331,15 +397,20 @@ class MidiPorts:
                                 continue
                             if descriptive and (
                                 descriptive in out_name
-                                or self._extract_descriptive_port_name(out_name) == descriptive
+                                or self._extract_descriptive_port_name(out_name)
+                                == descriptive
                             ):
                                 if self._open_piano_output(out_name):
                                     break
                             elif device and device in out_name:
                                 if self._open_piano_output(out_name):
                                     break
-                    self._sync_legacy_port_settings(pname)
+                    if persist_fallback:
+                        self.usersettings.change_setting_value("piano_port", pname)
+                        self._sync_legacy_port_settings(pname)
                     return
+
+            logger.info("No piano port found: configured port unavailable")
         except Exception as e:
             logger.info("No piano port found: {}".format(e))
 
@@ -351,24 +422,26 @@ class MidiPorts:
         except Exception:
             pass
 
-    def _resolve_port_name(self, configured, available_names):
+    @classmethod
+    def _resolve_port_name(cls, configured, available_names):
         """Match a saved port name against currently available mido names."""
         if not configured or configured == "default" or not available_names:
             return None
         if configured in available_names:
             return configured
 
-        descriptive = self._extract_descriptive_port_name(configured)
+        descriptive = cls._extract_descriptive_port_name(configured)
         if descriptive:
             for name in available_names:
                 if descriptive in name or name.startswith(descriptive):
                     return name
             for name in available_names:
-                if self._extract_descriptive_port_name(name) == descriptive:
+                if cls._extract_descriptive_port_name(name) == descriptive:
                     return name
         return None
 
-    def _extract_device_name(self, port_string):
+    @classmethod
+    def _extract_device_name(cls, port_string):
         """Extract device name from a port string."""
         if not port_string or port_string == "default":
             return None
@@ -381,7 +454,8 @@ class MidiPorts:
             return device_part
         return None
 
-    def _extract_descriptive_port_name(self, port_string):
+    @classmethod
+    def _extract_descriptive_port_name(cls, port_string):
         """Port name without the trailing client:port id."""
         if not port_string or port_string == "default":
             return None
@@ -409,6 +483,25 @@ class MidiPorts:
                     pass
 
         return port_string
+
+    def _log_configured_piano_port(self, portname=None):
+        if portname is None:
+            portname = self.usersettings.get_setting_value("piano_port")
+
+        descriptive = self._extract_descriptive_port_name(portname)
+        device = self._extract_device_name(portname)
+        logger.info(
+            "Configured piano port: {!r}; descriptive name: {!r}; device: {!r}".format(
+                portname, descriptive, device
+            )
+        )
+        if not portname or portname == "default":
+            logger.info("No piano port configured; discovery mode is enabled")
+        elif descriptive is None or descriptive == portname:
+            logger.warning(
+                "Configured piano port has no trailing client:port id; "
+                "matching will require an exact port name"
+            )
 
     def add_instance(self, menu):
         self.menu = menu
@@ -563,6 +656,10 @@ class MidiPorts:
             else:
                 self._queue_thru("piano", msg)
 
+    def _record_midi_activity(self):
+        self.last_activity = time.time()
+        self.midi_activity_event.set()
+
     def route_midi_message(self, msg, source):
         # light_show: piano -> LEDs
         # learning: piano <-> computer thru, with the computer's light stream
@@ -571,6 +668,7 @@ class MidiPorts:
         self.log_midi(msg, source)
 
         if source == "piano":
+            self._record_midi_activity()
             if learning:
                 self._router.from_piano(msg)
                 self._queue_thru("computer", msg)

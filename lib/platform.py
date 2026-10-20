@@ -382,27 +382,53 @@ class PlatformRasp(PlatformBase):
 
     @staticmethod
     def get_current_connections():
+        # Prefer iwconfig when available (Debian/Raspberry Pi OS).
         try:
-            with open(os.devnull, 'w') as null_file:
-                output = subprocess.check_output(['iwconfig'], text=True, stderr=null_file)
+            with open(os.devnull, "w") as null_file:
+                output = subprocess.check_output(["iwconfig"], text=True, stderr=null_file)
 
             if "Mode:Master" in output:
                 return False, "Running as hotspot", ""
 
-            for line in output.split('\n'):
+            for line in output.split("\n"):
                 if "ESSID:" in line:
                     ssid = line.split("ESSID:")[-1].strip().strip('"')
                     if ssid != "off/any":
-                        access_point_line = [line for line in output.split('\n') if "Access Point:" in line]
+                        access_point_line = [l for l in output.split("\n") if "Access Point:" in l]
                         if access_point_line:
                             access_point = access_point_line[0].split("Access Point:")[1].strip()
                             return True, ssid, access_point
                         return False, "Not connected to any Wi-Fi network.", ""
                     return False, "Not connected to any Wi-Fi network.", ""
 
-            return False, "No Wi-Fi interface found.", ""
+            # No wireless interface reported; fall through to wired checks.
+        except FileNotFoundError:
+            pass
         except subprocess.CalledProcessError:
-            return False, "Error occurred while getting Wi-Fi information.", ""
+            pass
+
+        # Wired/ethernet fallback so a Pi on Ethernet is not treated as offline
+        # (which would otherwise trip the hotspot failover).
+        try:
+            result = subprocess.run(
+                ["nmcli", "-t", "-f", "TYPE,STATE", "device"],
+                capture_output=True, text=True, check=False,
+            )
+            for line in (result.stdout or "").splitlines():
+                parts = line.split(":")
+                if len(parts) >= 2 and parts[1] == "connected" and parts[0] != "loopback":
+                    return True, "connected", ""
+        except Exception:
+            pass
+        try:
+            output = subprocess.check_output(
+                ["ip", "route", "show", "default"], text=True, stderr=subprocess.DEVNULL
+            )
+            if output.strip():
+                return True, "connected", ""
+        except Exception:
+            pass
+        return False, "No connection found.", ""
 
     def is_hotspot_running(self):
         try:
