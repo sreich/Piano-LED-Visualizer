@@ -4,6 +4,8 @@ import sys
 sys.path.append('./')
 sys.path.append('../')
 import os
+import shutil
+import tempfile
 import unittest
 from lib.usersettings import UserSettings
 
@@ -14,7 +16,11 @@ class TestUserSettings(unittest.TestCase):
 
     def setUp(self):
         abspath = os.path.abspath(__file__)
-        self.config_path = os.path.dirname(abspath) + "/config-test/"
+        source_config = os.path.join(os.path.dirname(abspath), "config-test")
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.config_path = self._tmpdir.name + os.sep
+        for name in ("default-test1.xml", "default-test2.xml"):
+            shutil.copy(os.path.join(source_config, name), self.config_path)
 
         self.load_usersettings()
         self.us.reset_to_default()
@@ -22,6 +28,9 @@ class TestUserSettings(unittest.TestCase):
         self.keys = ["screen_on", ["screen_on"], ["color_mode_settings", "VelocityRainbow", "scale"]]
         self.orig_vals = ["1", "1", "120"]
         self.notfound_keys = ["NotFound", ["NotFound"], ["color_mode_settings", "NotFound"], ["color_mode_settings", "NotFound1", "NotFound2"]]
+
+    def tearDown(self):
+        self._tmpdir.cleanup()
 
     def test_01_get(self):
         for i,k in enumerate(self.keys):

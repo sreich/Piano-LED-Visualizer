@@ -6,3 +6,11 @@ config/settings.xml
 webinterface/node_modules
 visualizer.log
 
+
+# Generated runtime data and logs
+data/
+score_log.txt
+score_log.txt.*
+
+# Test-generated settings
+tests/config-test/settings-test.xml
