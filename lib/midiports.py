@@ -1,6 +1,7 @@
 import mido
 import queue
 import time
+import os
 import threading
 from collections import deque
 from lib.learning_router import TO_LEDS, TO_PIANO, LearningRouter
@@ -75,6 +76,7 @@ class MidiPorts:
         self.midi_activity_event = threading.Event()
 
         self.piano_in = None
+        self.piano_in_name = None
         self.piano_out = None
         self.computer_in = None
         self.computer_out = None
@@ -248,6 +250,7 @@ class MidiPorts:
             )
             old = self.piano_in
             self.piano_in = new_in
+            self.piano_in_name = resolved
             self.inport = self.piano_in
             time.sleep(0.002)
             _close_port(old)
@@ -339,8 +342,24 @@ class MidiPorts:
             candidates = []
             if preferred_descriptive:
                 candidates.extend(n for n in names if preferred_descriptive in n)
+
+            # Device names such as "rtpmidid" are too generic to identify the
+            # configured endpoint on their own (every rtpmidid port shares
+            # that device name).  Treating them as a renamed configured port
+            # made the visualizer lock onto the first rtpmidid port, usually
+            # "Network Export", instead of the Roland piano.  Keep them as a
+            # session-only fallback below instead of persisting them.
+            device_candidates = []
             if not candidates and preferred_device:
-                candidates.extend(n for n in names if preferred_device in n)
+                device_candidates = [
+                    n
+                    for n in names
+                    if preferred_device in n
+                    and "Through" not in n
+                    and "RPi" not in n
+                    and "RtMidi" not in n
+                    and "USB-USB" not in n
+                ]
 
             # An unconfigured/default setup discovers and persists a port.
             # A configured but temporarily absent setup uses a fallback only
@@ -370,15 +389,18 @@ class MidiPorts:
                         self._sync_legacy_port_settings(pname)
                         return
 
-            fallback_candidates = [
+            fallback_candidates = []
+            fallback_candidates.extend(device_candidates)
+            fallback_candidates.extend(
                 n
                 for n in names
                 if n not in candidates
+                and n not in device_candidates
                 and "Through" not in n
                 and "RPi" not in n
                 and "RtMidi" not in n
                 and "USB-USB" not in n
-            ]
+            )
             for pname in fallback_candidates:
                 if self._open_piano_input(pname, sync_settings=persist_fallback):
                     if persist_fallback:
@@ -659,6 +681,10 @@ class MidiPorts:
     def _record_midi_activity(self):
         self.last_activity = time.time()
         self.midi_activity_event.set()
+        if os.environ.get("PLV_LATENCY_DEBUG") == "1":
+            logger.info("LATENCY midiports activity wall=%.6f" % self.last_activity)
+        if os.environ.get("PLV_LATENCY_DEBUG") == "1":
+            logger.info("LATENCY midiports activity wall=%.6f" % self.last_activity)
 
     def route_midi_message(self, msg, source):
         # light_show: piano -> LEDs
@@ -666,6 +692,10 @@ class MidiPorts:
         # split off to the LEDs (see lib/learning_router.py)
         learning = self.midi_mode == "learning"
         self.log_midi(msg, source)
+        if os.environ.get("PLV_LATENCY_DEBUG") == "1" and source == "piano":
+            logger.info("LATENCY midiports recv wall=%.6f perf=%.6f msg=%r" % (time.time(), time.perf_counter(), msg))
+        if os.environ.get("PLV_LATENCY_DEBUG") == "1" and source == "piano":
+            logger.info("LATENCY midiports recv wall=%.6f perf=%.6f msg=%r" % (time.time(), time.perf_counter(), msg))
 
         if source == "piano":
             self._record_midi_activity()
@@ -836,13 +866,32 @@ class MidiPorts:
                 if computer_descriptive:
                     computer_present = any(computer_descriptive in n for n in input_names)
 
+                # Reopen when the configured endpoint reappears OR when rtpmidid
+                # has reassigned it a new client:port number, so the visualizer
+                # does not stay stuck on a stale port (e.g. M2-M2) after the
+                # Roland piano moves.
+                piano_resolved = None
+                if piano_port and piano_port != "default":
+                    piano_resolved = self._resolve_port_name(piano_port, input_names)
+                port_changed = (
+                    piano_resolved is not None
+                    and piano_resolved != self.piano_in_name
+                )
+
                 piano_restored = piano_present and (last_piano_present is False)
                 computer_restored = computer_present and (last_computer_present is False)
 
-                if piano_restored:
-                    logger.info("Piano MIDI port restored. Reopening piano ports.")
+                if piano_restored or port_changed:
+                    if port_changed and not piano_restored:
+                        logger.info(
+                            "Piano MIDI port changed ({} -> {}); reopening.".format(
+                                self.piano_in_name, piano_resolved
+                            )
+                        )
+                    else:
+                        logger.info("Piano MIDI port restored. Reopening piano ports.")
                     try:
-                        self.open_piano_ports()
+                        self.find_and_set_piano()
                     except Exception as e:
                         logger.info("Piano reconnect raised: {}".format(e))
 
