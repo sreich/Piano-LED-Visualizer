@@ -122,6 +122,7 @@ class TestFindAndSetPiano(unittest.TestCase):
         instance = MidiPorts.__new__(MidiPorts)
         instance.usersettings = FakeSettings({"piano_port": configured})
         instance.piano_in = None
+        instance.piano_in_name = None
         instance.piano_out = None
         instance.inport = None
         instance.playport = None
@@ -177,6 +178,60 @@ class TestFindAndSetPiano(unittest.TestCase):
         self.assertIsNone(instance.piano_in)
 
 
+
+
+    def test_device_name_match_does_not_persist_settings(self):
+        configured = "rtpmidid:Roland Digital Piano-Roland Digital Piano MIDI 1 128:6"
+        available = ["rtpmidid:Network Export 128:0", "rtpmidid:arch-piano 128:1"]
+        instance = self._make_instance(configured, available)
+
+        instance.find_and_set_piano()
+
+        self.assertIsNotNone(instance.piano_in)
+        self.assertEqual(instance.usersettings.values["piano_port"], configured)
+        self.assertNotIn("piano_port", instance.usersettings.changed)
+
+
+class TestPianoReopen(unittest.TestCase):
+    def _make_instance(self, configured, available_inputs):
+        instance = MidiPorts.__new__(MidiPorts)
+        instance.usersettings = FakeSettings({"piano_port": configured})
+        instance.piano_in = None
+        instance.piano_in_name = None
+        instance.piano_out = None
+        instance.inport = None
+        instance.playport = None
+
+        patchers = [
+            patch("lib.midiports._get_cached_input_names", return_value=list(available_inputs)),
+            patch("lib.midiports._get_cached_output_names", return_value=list(available_inputs)),
+        ]
+        for pth in patchers:
+            pth.start()
+        self.addCleanup(lambda: [pth.stop() for pth in patchers])
+        return instance
+
+    def test_piano_needs_reopen_on_port_number_change(self):
+        configured = "rtpmidid:Roland Digital Piano-Roland Digital Piano MIDI 1 128:5"
+        available = ["rtpmidid:Roland Digital Piano-Roland Digital Piano MIDI 1 128:4"]
+        instance = self._make_instance(configured, available)
+        instance.piano_in_name = "rtpmidid:Roland Digital Piano-Roland Digital Piano MIDI 1 128:5"
+
+        self.assertTrue(instance._piano_needs_reopen(available))
+
+    def test_piano_does_not_reopen_when_port_unchanged(self):
+        configured = "rtpmidid:Roland Digital Piano-Roland Digital Piano MIDI 1 128:4"
+        available = ["rtpmidid:Roland Digital Piano-Roland Digital Piano MIDI 1 128:4"]
+        instance = self._make_instance(configured, available)
+        instance.piano_in_name = "rtpmidid:Roland Digital Piano-Roland Digital Piano MIDI 1 128:4"
+
+        self.assertFalse(instance._piano_needs_reopen(available))
+
+    def test_piano_does_not_reopen_when_configured_absent(self):
+        instance = self._make_instance("default", ["rtpmidid:Network Export 128:0"])
+        instance.piano_in_name = None
+
+        self.assertFalse(instance._piano_needs_reopen(["rtpmidid:Network Export 128:0"]))
 
 
 class TestMidiActivityEvent(unittest.TestCase):

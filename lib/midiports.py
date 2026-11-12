@@ -834,6 +834,20 @@ class MidiPorts:
             self.midi_monitor_thread.join(timeout=1)
         logger.info("MIDI device monitor stopped")
 
+    def _resolved_piano_port(self, available_names):
+        """Return the available port name the configured endpoint maps to."""
+        configured = self.usersettings.get_setting_value("piano_port")
+        if not configured or configured == "default":
+            return None
+        return self._resolve_port_name(configured, available_names)
+
+    def _piano_needs_reopen(self, available_names):
+        """Whether the configured endpoint is available under a new client:port."""
+        resolved = self._resolved_piano_port(available_names)
+        if resolved is None:
+            return False
+        return resolved != getattr(self, "piano_in_name", None)
+
     def auto_reconnect_loop(self):
         # reopen ports when a configured device reappears
         last_piano_present = None
@@ -866,17 +880,12 @@ class MidiPorts:
                 if computer_descriptive:
                     computer_present = any(computer_descriptive in n for n in input_names)
 
-                # Reopen when the configured endpoint reappears OR when rtpmidid
-                # has reassigned it a new client:port number, so the visualizer
-                # does not stay stuck on a stale port (e.g. M2-M2) after the
-                # Roland piano moves.
-                piano_resolved = None
-                if piano_port and piano_port != "default":
-                    piano_resolved = self._resolve_port_name(piano_port, input_names)
-                port_changed = (
-                    piano_resolved is not None
-                    and piano_resolved != self.piano_in_name
-                )
+                # Reopen when the configured endpoint reappears OR when
+                # rtpmidid has reassigned it a new client:port number, so the
+                # visualizer does not stay stuck on a stale port (e.g. M2-M2)
+                # after the Roland piano moves.
+                piano_resolved = self._resolved_piano_port(input_names)
+                port_changed = self._piano_needs_reopen(input_names)
 
                 piano_restored = piano_present and (last_piano_present is False)
                 computer_restored = computer_present and (last_computer_present is False)
