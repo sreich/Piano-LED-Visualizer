@@ -36,6 +36,10 @@ class MIDIEventProcessor:
         self.last_sustain = 0  # Track sustain pedal state
         # Time tracking for sequence advancement to prevent rapid triggering
         self.last_sequence_advance = 0
+        # Live-queue events handled by the last process_midi_events() call, for
+        # the receive-to-LED metric (lib/latency_stats.py)
+        self.batch_oldest_ts = None
+        self.batch_events = 0
 
     def process_midi_events(self):
         """
@@ -113,8 +117,15 @@ class MIDIEventProcessor:
         # arrival order costs no latency and keeps notes and control changes
         # (all notes off in particular) in the order the sender meant.
         midipending = midiports.midipending
+        is_live_queue = midipending is midiports.midi_queue
+        self.batch_oldest_ts = None
+        self.batch_events = 0
         while midipending and processed < 512 and (time.perf_counter() - t0) < 0.003:
             item = midipending.popleft()
+            if is_live_queue:
+                if self.batch_oldest_ts is None:
+                    self.batch_oldest_ts = item[1]
+                self.batch_events += 1
             # (msg, ts) from file playback, (msg, ts, source) from live input
             _process_one(item[0], item[1], item[2] if len(item) >= 3 else None)
             processed += 1

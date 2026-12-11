@@ -11,6 +11,7 @@ from lib.component_initializer import ComponentInitializer
 from lib.functions import fastColorWipe, screensaver, \
     manage_idle_animation, stop_animations
 from lib.gpio_handler import GPIOHandler
+from lib.latency_stats import LatencyStats
 from lib.led_effects_processor import LEDEffectsProcessor
 from lib.ledsettings import LedSettings
 from lib.ledstrip import LedStrip
@@ -79,6 +80,8 @@ class VisualizerApp:
                                                        self.ci.menu,
                                                        self.color_mode,
                                                        self.state_manager)
+        self.latency_stats = LatencyStats(lambda: self.ci.midiports.drop_counter)
+        self.latency_stats.start_writer()
         self.led_effects_processor = LEDEffectsProcessor(self.ci.ledstrip,
                                                          self.ci.ledsettings,
                                                          self.ci.menu,
@@ -166,6 +169,8 @@ class VisualizerApp:
             
             if should_update:
                 ledstrip.strip.show()
+                processor = self.midi_event_processor
+                self.latency_stats.frame_shown(processor.batch_oldest_ts, processor.batch_events)
                 self.update_fps_stats()
             else:
                 # In IDLE with no activity, set FPS to reflect actual state
