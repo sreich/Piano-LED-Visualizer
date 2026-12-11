@@ -1,0 +1,214 @@
+diff --git a/lib/component_initializer.py b/lib/component_initializer.py
+index 6956eeb..c04391e 100644
+--- a/lib/component_initializer.py
++++ b/lib/component_initializer.py
+@@ -33,12 +33,11 @@ class ComponentInitializer:
+             self.saving = saving_future.result()
+         
+         # Phase 2: Initialize components that depend on UserSettings in parallel
+-        with ThreadPoolExecutor(max_workers=2) as executor:
+-            midiports_future = executor.submit(MidiPorts, self.usersettings)
++        with ThreadPoolExecutor(max_workers=1) as executor:
+             ledsettings_future = executor.submit(LedSettings, self.usersettings)
+-            
+-            # Wait for phase 2 components
+-            self.midiports = midiports_future.result()
++            # MidiPorts must be constructed on the main thread: its RtMidi/ALSA
++            # client is not reliably kept alive when created in a worker thread.
++            self.midiports = MidiPorts(self.usersettings)
+             self.ledsettings = ledsettings_future.result()
+         
+         # Phase 3: Initialize LedStrip (depends on LedSettings)
+diff --git a/lib/functions.py b/lib/functions.py
+index 923f965..6a08334 100644
+--- a/lib/functions.py
++++ b/lib/functions.py
+@@ -497,13 +497,21 @@ def screensaver(menu, midiports, saving, ledstrip, ledsettings, state_manager=No
+         else:
+             card_space = 0
+ 
++        if os.environ.get("PLV_LATENCY_DEBUG") == "1":
++            logger.info("LATENCY screensaver pre_render wall=%.6f" % time.time())
+         menu.render_screensaver(hour, date, cpu_usage, round(cpu_average, 1), ram_usage, temp, cpu_chart, upload,
+                                 download, card_space, local_ip)
++        if os.environ.get("PLV_LATENCY_DEBUG") == "1":
++            logger.info("LATENCY screensaver post_render wall=%.6f" % time.time())
+         # Wake promptly on piano MIDI instead of sleeping for the full idle
+         # interval; this keeps the screensaver responsive to key presses.
+         midiports.midi_activity_event.wait(timeout=delay)
++        if os.environ.get("PLV_LATENCY_DEBUG")=="1":
++            logger.info("LATENCY ss exit_wait_returned wall=%.6f" % time.time())
+         if state_manager:
+             state_manager.update_state(midiports, menu)
++            if os.environ.get("PLV_LATENCY_DEBUG")=="1":
++                logger.info("LATENCY ss exit_state_updated wall=%.6f" % time.time())
+         i += 1
+         try:
+             # Exit screensaver if MIDI activity or state changed to active use
+@@ -512,9 +520,17 @@ def screensaver(menu, midiports, saving, ledstrip, ledsettings, state_manager=No
+                 saving.start_time = time.perf_counter()
+                 menu.screen_status = 1
+                 GPIO.output(24, 1)
++                if os.environ.get("PLV_LATENCY_DEBUG")=="1":
++                    logger.info("LATENCY ss exit_before_reconnect wall=%.6f" % time.time())
+                 midiports.reconnect_ports()
++                if os.environ.get("PLV_LATENCY_DEBUG")=="1":
++                    logger.info("LATENCY ss exit_after_reconnect wall=%.6f" % time.time())
+                 midiports.last_activity = time.time()
+-                menu.show()
++                # Defer LCD restore so the LED update is not blocked by the
++                # (relatively slow) menu.show() render.
++                menu.screensaver_needs_show = True
++                if os.environ.get("PLV_LATENCY_DEBUG")=="1":
++                    logger.info("LATENCY ss exit_before_break wall=%.6f" % time.time())
+                 break
+         except:
+             pass
+diff --git a/visualizer.py b/visualizer.py
+index 1d18a5a..0f6cea6 100755
+--- a/visualizer.py
++++ b/visualizer.py
+@@ -134,36 +134,101 @@ class VisualizerApp:
+             now_wall = time.time()
+ 
+             # Update system state (syncs with midiports and menu activity)
++            _st = time.perf_counter()
+             self.state_manager.update_state(midiports, menu, now_wall)
++            if os.environ.get("PLV_LATENCY_DEBUG") == "1":
++                logger.info("LATENCY stage state_update ms=%.1f" % ((time.perf_counter()-_st)*1000))
+ 
+             # Get dynamic sleep interval based on current state
++            _st = time.perf_counter()
+             sleep_interval = self.state_manager.get_loop_delay()
++            if os.environ.get("PLV_LATENCY_DEBUG") == "1":
++                logger.info("LATENCY stage get_loop_delay ms=%.1f" % ((time.perf_counter()-_st)*1000))
+ 
++            _st = time.perf_counter()
+             self.check_screensaver(midiports, menu, now_wall)
++            if os.environ.get("PLV_LATENCY_DEBUG") == "1":
++                logger.info("LATENCY stage check_screensaver ms=%.1f" % ((time.perf_counter()-_st)*1000))
++
++            _st = time.perf_counter()
+             manage_idle_animation(ledstrip, ledsettings, menu, midiports, self.state_manager)
++            if os.environ.get("PLV_LATENCY_DEBUG") == "1":
++                logger.info("LATENCY stage manage_idle_animation ms=%.1f" % ((time.perf_counter()-_st)*1000))
++
++            _st = time.perf_counter()
+             self.check_activity_backlight(ledstrip, ledsettings, midiports, now_wall)
+-            self.update_display(elapsed_time, menu)
++            if os.environ.get("PLV_LATENCY_DEBUG") == "1":
++                logger.info("LATENCY stage check_activity_backlight ms=%.1f" % ((time.perf_counter()-_st)*1000))
++
++
++            _st = time.perf_counter()
+             self.check_color_mode(ledsettings)
++            if os.environ.get("PLV_LATENCY_DEBUG") == "1":
++                logger.info("LATENCY stage check_color_mode ms=%.1f" % ((time.perf_counter()-_st)*1000))
++
++            _st = time.perf_counter()
+             self.check_settings_changes(usersettings, now_wall)
++            if os.environ.get("PLV_LATENCY_DEBUG") == "1":
++                logger.info("LATENCY stage check_settings_changes ms=%.1f" % ((time.perf_counter()-_st)*1000))
++
++            _st = time.perf_counter()
+             platform.manage_hotspot(hotspot, usersettings, midiports, False, now_wall)
++            if os.environ.get("PLV_LATENCY_DEBUG") == "1":
++                logger.info("LATENCY stage manage_hotspot ms=%.1f" % ((time.perf_counter()-_st)*1000))
++
++            _st = time.perf_counter()
+             self.gpio_handler.process_gpio_keys()
++            if os.environ.get("PLV_LATENCY_DEBUG") == "1":
++                logger.info("LATENCY stage gpio ms=%.1f" % ((time.perf_counter()-_st)*1000))
+ 
+             event_loop_time = loop_start - self.event_loop_stamp
+             self.event_loop_stamp = loop_start
+ 
++            _st = time.perf_counter()
+             fade_processed = self.led_effects_processor.process_fade_effects(event_loop_time)
++            if os.environ.get("PLV_LATENCY_DEBUG") == "1":
++                logger.info("LATENCY stage fade_effects ms=%.1f" % ((time.perf_counter()-_st)*1000))
++
++            _st = time.perf_counter()
+             midi_processed = self.midi_event_processor.process_midi_events()
++            if os.environ.get("PLV_LATENCY_DEBUG") == "1":
++                logger.info("LATENCY stage process_midi_events ms=%.1f" % ((time.perf_counter()-_st)*1000))
++
++            if os.environ.get("PLV_LATENCY_DEBUG") == "1":
++                logger.info("LATENCY visualizer midi_processed=%s wall=%.6f perf=%.6f" % (midi_processed, time.time(), time.perf_counter()))
++
++            # Promote state and restore backlight immediately on MIDI so an
++            # idle wake does not wait for the next (state-dependent) loop
++            # iteration before the strip looks alive again.
++            self._promote_activity_after_midi(midiports, menu, ledstrip, ledsettings)
++            sleep_interval = self.state_manager.get_loop_delay()
+ 
+             # Only update LEDs if effects changed them or MIDI events occurred
+             should_update = fade_processed or midi_processed
+ 
+             if should_update:
++                if os.environ.get("PLV_LATENCY_DEBUG") == "1":
++                    logger.info("LATENCY visualizer show_start wall=%.6f perf=%.6f" % (time.time(), time.perf_counter()))
+                 ledstrip.strip.show()
++                if os.environ.get("PLV_LATENCY_DEBUG") == "1":
++                    logger.info("LATENCY visualizer show_done wall=%.6f perf=%.6f" % (time.time(), time.perf_counter()))
++                # Update LCD after the LED strip has been refreshed.
++                self.update_display(elapsed_time, menu)
++                # Restore the LCD after a screensaver exit without delaying the
++                # LED update above.
++                if getattr(menu, "screensaver_needs_show", False):
++                    try:
++                        menu.show()
++                    except Exception as e:
++                        logger.debug("deferred menu.show() failed: %s" % e)
++                    menu.screensaver_needs_show = False
+                 self.update_fps_stats()
+             else:
+                 # In IDLE with no activity, set FPS to reflect actual state
+                 ledstrip.current_fps = 1.0 / max(sleep_interval, 0.001) if sleep_interval > 0 else 0
+ 
++            if os.environ.get("PLV_LATENCY_DEBUG") == "1":
++                logger.info("LATENCY visualizer wait_start sleep_interval=%.6f wall=%.6f" % (sleep_interval, time.time()))
+             # Wake immediately when piano MIDI arrives; otherwise idle for the
+             # state-dependent interval to save CPU.
+             midiports.midi_activity_event.wait(timeout=sleep_interval)
+@@ -186,7 +251,8 @@ class VisualizerApp:
+         # Stop screensaver during active use
+         if self.state_manager.is_active_use() and menu.screensaver_is_running:
+             menu.screensaver_is_running = False
+-            menu.show()
++            # Defer LCD restore so it does not block the LED update.
++            menu.screensaver_needs_show = True
+             return
+ 
+         # Check if screensaver should start using state manager
+@@ -195,16 +261,29 @@ class VisualizerApp:
+ 
+     def check_activity_backlight(self, ledstrip, ledsettings, midiports, current_time):
+         now = current_time
+-        if (now - midiports.last_activity) > 120:
++        if (now - midiports.last_activity) > 10:
+             if not self.backlight_cleared:
+                 ledsettings.backlight_stopped = True
+                 fastColorWipe(ledstrip.strip, True, ledsettings)
+                 self.backlight_cleared = True
++                if os.environ.get("PLV_LATENCY_DEBUG") == "1":
++                    logger.info("LATENCY visualizer backlight_cleared wall=%.6f" % now)
+         else:
+             if self.backlight_cleared:
+                 ledsettings.backlight_stopped = False
+                 fastColorWipe(ledstrip.strip, True, ledsettings)
+                 self.backlight_cleared = False
++                if os.environ.get("PLV_LATENCY_DEBUG") == "1":
++                    logger.info("LATENCY visualizer backlight_restored wall=%.6f" % now)
++
++    def _promote_activity_after_midi(self, midiports, menu, ledstrip, ledsettings):
++        """Update state and backlight immediately on MIDI activity.
++
++        Called after processing MIDI events so an idle wake does not wait for
++        the next loop iteration before the strip looks alive again.
++        """
++        self.state_manager.update_state(midiports, menu, time.time())
++        self.check_activity_backlight(ledstrip, ledsettings, midiports, time.time())
+ 
+     def update_display(self, elapsed_time, menu):
+         now = time.monotonic()
