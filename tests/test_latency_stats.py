@@ -23,7 +23,9 @@ class LatencyStatsTest(unittest.TestCase):
     def setUp(self):
         self.clock = FakeClock()
         self.drops = 7
-        self.stats = LatencyStats(drop_counter=lambda: self.drops, clock=self.clock)
+        self.resubscribes = 2
+        self.stats = LatencyStats(drop_counter=lambda: self.drops, clock=self.clock,
+                                  resubscribe_counter=lambda: self.resubscribes)
 
     def prime(self):
         """First live frame after start is a wake frame; call this to get to steady state."""
@@ -52,6 +54,7 @@ class LatencyStatsTest(unittest.TestCase):
         text = self.stats.render()
         self.assertNotIn("plv_receive_to_led_seconds", text)
         self.assertIn("plv_midi_drops_total 7\n", text)
+        self.assertIn("plv_midi_resubscribes_total 2\n", text)
         self.assertIn("plv_led_frames_total 0\n", text)
 
     def test_render_quantiles_and_counters(self):

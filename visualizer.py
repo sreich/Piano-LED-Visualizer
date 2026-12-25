@@ -80,7 +80,9 @@ class VisualizerApp:
                                                        self.ci.menu,
                                                        self.color_mode,
                                                        self.state_manager)
-        self.latency_stats = LatencyStats(lambda: self.ci.midiports.drop_counter)
+        self.latency_stats = LatencyStats(
+            lambda: self.ci.midiports.drop_counter,
+            resubscribe_counter=lambda: getattr(self.ci.midiports, "lost_subscription_reopens", 0))
         self.latency_stats.start_writer()
         self.led_effects_processor = LEDEffectsProcessor(self.ci.ledstrip,
                                                          self.ci.ledsettings,

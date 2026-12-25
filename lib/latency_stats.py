@@ -42,9 +42,13 @@ def quantile(sorted_values, q):
 
 
 class LatencyStats:
-    def __init__(self, drop_counter=lambda: 0, clock=time.perf_counter):
+    def __init__(self, drop_counter=lambda: 0, clock=time.perf_counter,
+                 resubscribe_counter=lambda: 0):
         self._samples = deque(maxlen=MAX_SAMPLES)  # (clock time, latency seconds)
         self._drop_counter = drop_counter
+        # MidiPorts.lost_subscription_reopens: inputs reopened because ALSA
+        # dropped their connection (port re-created under the same address)
+        self._resubscribe_counter = resubscribe_counter
         self._clock = clock
         self.events_total = 0
         self.frames_total = 0
@@ -98,6 +102,9 @@ class LatencyStats:
                       f"plv_wake_to_led_seconds {self.last_wake_seconds:.6f}"]
         lines += ["# TYPE plv_midi_drops_total counter",
                   f"plv_midi_drops_total {int(self._drop_counter())}",
+                  "# HELP plv_midi_resubscribes_total MIDI inputs reopened after ALSA dropped their connection.",
+                  "# TYPE plv_midi_resubscribes_total counter",
+                  f"plv_midi_resubscribes_total {int(self._resubscribe_counter())}",
                   "# TYPE plv_led_frames_total counter",
                   f"plv_led_frames_total {self.frames_total}",
                   "# TYPE plv_midi_events_total counter",
