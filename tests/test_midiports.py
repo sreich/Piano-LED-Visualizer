@@ -550,7 +550,7 @@ Client 129 : "Piano LED Visualizer piano" [User Legacy]
     Alloc failures     : 0
 Client 130 : "RtMidiOut Client" [User Legacy]
   Port   0 : "RtMidi output" (R-e-) [In]
-    Connecting To: 128:6
+    Connecting To: 128:6[r:0]
 """
 
 CONNECTED_TEXT = CLIENTS_TEMPLATE.format(listener="    Connected From: 128:6")
@@ -602,7 +602,7 @@ class TestParseAlsaClients(unittest.TestCase):
         text = (
             'Client 129 : "Piano LED Visualizer piano" [User Legacy]\n'
             '  Port   0 : "RtMidi input" (-We-) [Out]\n'
-            "    Connected From: 128:6[real:0], 20:0[ex], 14:0[tick:3]\n"
+            "    Connected From: 128:6[r:0], 20:0[ex], 14:0[ex][t:3]\n"
         )
         clients = _parse_alsa_clients(text)
         self.assertEqual(clients[129].ports[0], {(128, 6), (20, 0), (14, 0)})

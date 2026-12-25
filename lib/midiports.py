@@ -116,7 +116,7 @@ _CLIENT_LINE = re.compile(r'^Client\s+(\d+)\s*:\s*"(.*)"')
 _PORT_LINE = re.compile(r"^\s+Port\s+(\d+)\s*:")
 _CONNECTED_FROM_LINE = re.compile(r"^\s+Connected From:(.*)$")
 _ADDRESS = re.compile(r"(\d+):(\d+)")
-_ADDRESS_FLAGS = re.compile(r"\[[^\]]*\]")  # e.g. "[real:0]", "[ex]"
+_ADDRESS_FLAGS = re.compile(r"\[[^\]]*\]")  # timestamping "[r:0]" or "[t:1]", exclusive "[ex]"
 _TRAILING_ADDRESS = re.compile(r"\s(\d+):(\d+)$")
 
 
